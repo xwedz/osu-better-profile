@@ -1,16 +1,16 @@
 // ==UserScript==
 // @name         osu! Better Profile
-// @namespace    https://github.com/xwedz/osu--better-profile
+// @namespace    https://github.com/xwedz/osu-better-profile
 // @version      1.1.0
 // @description  Make the scores on your profile more detailed.
 // @author       xwedz
 // @license      MIT
 // @match        https://osu.ppy.sh/users/*
-// @icon         https://raw.githubusercontent.com/xwedz/osu--better-profile/main/assets/icon-48.png
-// @homepageURL  https://github.com/xwedz/osu--better-profile
-// @supportURL   https://github.com/xwedz/osu--better-profile/issues
-// @downloadURL  https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js
-// @updateURL    https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js
+// @icon         https://raw.githubusercontent.com/xwedz/osu-better-profile/main/assets/icon-48.png
+// @homepageURL  https://github.com/xwedz/osu-better-profile
+// @supportURL   https://github.com/xwedz/osu-better-profile/issues
+// @downloadURL  https://raw.githubusercontent.com/xwedz/osu-better-profile/main/osu-better-profile.user.js
+// @updateURL    https://raw.githubusercontent.com/xwedz/osu-better-profile/main/osu-better-profile.user.js
 // @run-at       document-idle
 // @noframes
 // @grant        none

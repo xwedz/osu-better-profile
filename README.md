@@ -56,7 +56,7 @@ Pick **one** of the two options below. Both run exactly the same code.
    [Tampermonkey](https://www.tampermonkey.net/) or
    [Violentmonkey](https://violentmonkey.github.io/)
 2. Open
-   [`osu-better-profile.user.js`](https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js)
+   [`osu-better-profile.user.js`](https://raw.githubusercontent.com/xwedz/osu-better-profile/main/osu-better-profile.user.js)
    and confirm the installation
 
 Your userscript manager can then keep it up to date for you.
