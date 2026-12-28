@@ -1,6 +1,6 @@
 # osu! Better Profile
 
-A Chrome extension that enhances osu! profile pages by injecting detailed score
+A userscript and Chrome extension that enhances osu! profile pages by injecting detailed score
 stats — combo, hit counts (300/100/50/Miss), and beatmap max combo — directly
 into pinned, top, and #1 scores, without you ever having to open each score's
 page individually.
@@ -15,7 +15,7 @@ page individually.
 -  Works across pinned scores, top ("best") scores, and #1 ("firsts") scores
 -  Supports both classic/stable and lazer scoring formats
 -  Supports every mode(osu/taiko/catch/mania)
--  No login required — this extension only reads public score data, never 
+-  No login required — it only reads public score data, never 
   anything tied to you personally
 
 ## Screenshots
@@ -24,7 +24,7 @@ page individually.
 
 ## How it works
 
-This extension talks directly to the [osu! API v2](https://osu.ppy.sh/docs/index.html).
+The script talks directly to the [osu! API v2](https://osu.ppy.sh/docs/index.html).
 When you're on a profile page, it:
 
 1. Watches the page for score boxes as they appear (initial load, "Show More"
@@ -36,38 +36,59 @@ When you're on a profile page, it:
 Only scores that are actually visible on screen are fetched — nothing is
 downloaded in bulk up front.
 
-Since this extension only ever reads **public** data (other players' scores
-and beatmaps, not anything tied to whoever is using the extension), it
+Since it only ever reads **public** data (other players' scores
+and beatmaps, not anything tied to whoever is using it), it
 authenticates with osu! using the **client credentials** grant — an
 app-level "guest" token that requires no user login at all. Minting that
 token requires the app's client secret, which can't safely live inside a
-browser extension (anyone can read an extension's source), so a small
+script that runs in the browser (anyone can read its source), so a small
 Cloudflare Worker (see `worker/worker.js`) holds the secret and hands out
-fresh tokens on request. The extension itself never sees or stores the
+fresh tokens on request. The script itself never sees or stores the
 secret.
 
 ## ✅Installation
+
+Pick **one** of the two options below. Both run exactly the same code.
+
+### Option 1: Userscript
+
+1. Install a userscript manager, such as
+   [Tampermonkey](https://www.tampermonkey.net/) or
+   [Violentmonkey](https://violentmonkey.github.io/)
+2. Open
+   [`osu-better-profile.user.js`](https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js)
+   and confirm the installation
+
+Your userscript manager can then keep it up to date for you.
+
+### Option 2: Chrome extension
 
 1. Download this repository (green **Code → Download ZIP** button on GitHub,
    then unzip it — or `git clone` if you prefer)
 2. Open `chrome://extensions` in Chrome
 3. Enable **Developer mode** (toggle in the top-right corner)
 4. Click **Load unpacked** and select the unzipped project folder
-5. Visit any osu! profile page (`https://osu.ppy.sh/users/...`) and stats
-   should start appearing on score boxes — no login, no setup, no API keys
- 
-That's it — this extension talks to a token-issuing server that's already
+
+To update, download the repository again, replace the folder's contents, and
+click the reload button on the extension's card in `chrome://extensions`.
+
+### After installing
+
+Visit any osu! profile page (`https://osu.ppy.sh/users/...`) and stats should
+start appearing on score boxes — no login, no setup, no API keys.
+
+That's it — the script talks to a token-issuing server that's already
 deployed and configured, so there's nothing else to set up on your end.
 
 
 ## Self-hosting your own backend (optional)
 
 You don't need this section unless you want to run your own copy of the
-token-issuing Worker instead of relying on the one this extension ships
+token-issuing Worker instead of relying on the one this project ships
 pointing at (e.g. you forked this project, or just want your own
 infrastructure).
 
-This extension needs an osu! OAuth application and a small server-side
+You need an osu! OAuth application and a small server-side
 piece to hold that application's secret:
 
 1. Register a new OAuth application at
@@ -81,29 +102,28 @@ piece to hold that application's secret:
      `OSU_CLIENT_SECRET` (mark the secret one as **Encrypt**)
    - Deploy, and note the worker's URL (something like
      `https://osu-better-profile-token.<your-subdomain>.workers.dev`)
-3. In `background.js`, change `TOKEN_ENDPOINT` to point at your own Worker's
+3. In `osu-better-profile.user.js`, change `TOKEN_ENDPOINT` to point at your own Worker's
    URL instead
 
-After that, your copy of the extension will fetch tokens from your own
-Worker instead of the default one.
+After that, your copy will fetch tokens from your own Worker instead of the
+default one. If you use it as a userscript, also remove the `@downloadURL` and
+`@updateURL` lines, or an update will overwrite your change.
 
 ## Project structure
 
 ```
 .
-├── manifest.json     # Chrome extension manifest (Manifest V3)
-├── background.js     # Fetches/caches an API token from our Worker
-├── content.js        # Injected into osu! profile pages; fetches and renders stats
+├── osu-better-profile.user.js  # The whole script: fetches and renders stats
+├── manifest.json               # Loads that same file as a Chrome extension (Manifest V3)
 ├── worker/
-│   └── worker.js      # Cloudflare Worker — holds the OAuth secret, mints tokens
+│   └── worker.js               # Cloudflare Worker — holds the OAuth secret, mints tokens
 └── README.md
 ```
 
 ## Permissions
 
-| Permission  | Why it's needed                                      |
-| ----------- | ----------------------------------------------------- |
-| `storage`   | Caches the osu! API access token locally between sessions |
+None beyond running on osu! profile pages. The osu! API access token is cached
+in the page's `localStorage`; it only grants access to public data.
 
 ## Known limitations
 

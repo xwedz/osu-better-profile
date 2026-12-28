@@ -1,13 +1,54 @@
-console.log("🟢 [osu! Better Profile] Extension loaded successfully.");
+// ==UserScript==
+// @name         osu! Better Profile
+// @namespace    https://github.com/xwedz/osu--better-profile
+// @version      1.1.0
+// @description  Make the scores on your profile more detailed.
+// @author       xwedz
+// @license      MIT
+// @match        https://osu.ppy.sh/users/*
+// @icon         https://raw.githubusercontent.com/xwedz/osu--better-profile/main/assets/icon-48.png
+// @homepageURL  https://github.com/xwedz/osu--better-profile
+// @supportURL   https://github.com/xwedz/osu--better-profile/issues
+// @downloadURL  https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js
+// @updateURL    https://raw.githubusercontent.com/xwedz/osu--better-profile/main/osu-better-profile.user.js
+// @run-at       document-idle
+// @noframes
+// @grant        none
+// ==/UserScript==
+
+// This one file is both the userscript and the Chrome extension's content
+// script (see manifest.json), so it must not use chrome.* or GM_* APIs. When
+// releasing, bump the version both above and in manifest.json.
+
+console.log("🟢 [osu! Better Profile] Loaded successfully.");
+
+// Your own deployed Worker's URL — see worker/worker.js and the README for
+// deployment steps. This is a public URL, so it's fine for it to be here;
+// the actual secret lives only in the Worker's environment variables.
+const TOKEN_ENDPOINT = 'https://osu-better-profile-token.law5616583.workers.dev/token';
+const TOKEN_STORAGE_KEY = 'osu-better-profile:token';
+
+// Small safety buffer so we refresh slightly before the token truly expires
+const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000;
+
+// How often a score that failed to load is attempted in total, and how long
+// to wait before the second attempt (doubles every time after that).
+const MAX_SCORE_ATTEMPTS = 5;
+const SCORE_RETRY_BASE_MS = 5000;
 
 let lastProcessedPath = null;
 let lastPolledPath = window.location.pathname;
-let cachedToken = null;
+let cachedToken = null; // { accessToken, expiresAt }
+let tokenRequest = null; // in-flight request to our Worker, shared by all callers
 let domObserver = null;
 
 // Cache of beatmap_id -> max_combo, shared across the whole browsing session
 // so we never re-fetch a beatmap's max combo twice, even across navigations.
 const beatmapMaxComboCache = new Map();
+
+// score_id -> { attempts, retryAt } for scores that failed to load. Without
+// it, the heartbeat rescan would retry every failed score once per second.
+const scoreFailures = new Map();
 
 /**
  * Extracts the osu! user ID from the current URL (used only to detect when
@@ -40,27 +81,76 @@ function getHitCounts(statistics = {}) {
 }
 
 /**
- * Gets a valid OAuth token, asking background.js for one. background.js
- * caches it in chrome.storage.local, so this is cheap — we additionally
- * cache it here in memory for the lifetime of this content script so we're
- * not even sending a runtime message for every single score lookup.
+ * Returns the cached token if it hasn't expired, otherwise null. It's kept
+ * in localStorage so page loads and other tabs can share it. The page can
+ * read it there, which is fine: it's an app-level "guest" token that only
+ * grants access to public data and isn't tied to the person using this.
  */
-function getToken() {
-    if (cachedToken) return Promise.resolve(cachedToken);
+function readCachedToken() {
+    if (!cachedToken) {
+        try {
+            cachedToken = JSON.parse(localStorage.getItem(TOKEN_STORAGE_KEY));
+        } catch {
+            // Storage blocked or corrupted — we'll just request a new token.
+        }
+    }
 
-    return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage({ action: "authenticate" }, (response) => {
-            if (chrome.runtime.lastError) {
-                return reject(new Error(chrome.runtime.lastError.message));
-            }
-            if (response && response.success) {
-                cachedToken = response.token;
-                resolve(cachedToken);
-            } else {
-                reject(new Error(response?.error || "Authentication failed"));
-            }
-        });
-    });
+    const isValid = cachedToken?.accessToken
+        && Date.now() < cachedToken.expiresAt - TOKEN_EXPIRY_BUFFER_MS;
+    if (!isValid) cachedToken = null;
+    return cachedToken;
+}
+
+async function requestTokenFromWorker() {
+    const res = await fetch(TOKEN_ENDPOINT);
+    if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`Token request failed (${res.status}): ${detail}`);
+    }
+
+    const { access_token: accessToken, expires_in: expiresIn } = await res.json();
+    if (!accessToken || !expiresIn) {
+        throw new Error('Worker response is missing access_token or expires_in.');
+    }
+
+    cachedToken = { accessToken, expiresAt: Date.now() + expiresIn * 1000 };
+    try {
+        localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(cachedToken));
+    } catch {
+        // Storage blocked or full — the in-memory copy still works.
+    }
+    return accessToken;
+}
+
+/**
+ * Gets a valid API token. Scores are fetched several at a time, so callers
+ * share one in-flight request instead of each asking the Worker.
+ */
+async function getToken() {
+    const cached = readCachedToken();
+    if (cached) return cached.accessToken;
+
+    tokenRequest ??= requestTokenFromWorker().finally(() => { tokenRequest = null; });
+    return tokenRequest;
+}
+
+/**
+ * Gets a replacement for a token osu! has just rejected. If another request
+ * or another tab already replaced it, that newer token is used.
+ */
+function replaceToken(rejectedToken) {
+    if (cachedToken?.accessToken === rejectedToken) {
+        cachedToken = null; // forget our copy, so storage is checked next
+    }
+    if (readCachedToken()?.accessToken === rejectedToken) {
+        cachedToken = null;
+        try {
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch {
+            // Storage blocked — nothing was saved there anyway.
+        }
+    }
+    return getToken();
 }
 
 function buildHeaders(token) {
@@ -107,6 +197,38 @@ async function fetchWithRetry(url, headers, { maxRetries = 5 } = {}) {
 }
 
 /**
+ * Calls the osu! API, replacing the token and retrying if osu! rejects it
+ * with a 401. Only retries once: if the replacement is rejected too, asking
+ * for yet another one won't help.
+ */
+async function fetchFromApi(url) {
+    const token = await getToken();
+    const res = await fetchWithRetry(url, buildHeaders(token));
+    if (res.status !== 401) return res;
+
+    const newToken = await replaceToken(token);
+    if (newToken === token) return res;
+    return fetchWithRetry(url, buildHeaders(newToken));
+}
+
+/**
+ * Remembers that a score failed to load and when it may be tried again.
+ * Permanent failures (e.g. a deleted score) are not retried.
+ */
+function recordScoreFailure(scoreId, { permanent = false } = {}) {
+    const attempts = permanent
+        ? MAX_SCORE_ATTEMPTS
+        : (scoreFailures.get(scoreId)?.attempts ?? 0) + 1;
+    const delay = SCORE_RETRY_BASE_MS * 2 ** (attempts - 1);
+    scoreFailures.set(scoreId, { attempts, retryAt: Date.now() + delay });
+}
+
+function canAttemptScore(scoreId) {
+    const failure = scoreFailures.get(scoreId);
+    return !failure || (failure.attempts < MAX_SCORE_ATTEMPTS && Date.now() >= failure.retryAt);
+}
+
+/**
  * Runs `worker` over `items` with at most `limit` running concurrently,
  * instead of firing everything at once. This is what actually prevents the
  * 429s in the first place — retries alone just delay the same burst.
@@ -135,16 +257,20 @@ async function runWithConcurrency(items, limit, worker) {
  * return a different, legacy-era ID for older scores than what the score's
  * own page uses).
  */
-async function fetchScoreById(scoreId, headers) {
+async function fetchScoreById(scoreId) {
     try {
-        const res = await fetchWithRetry(`https://osu.ppy.sh/api/v2/scores/${scoreId}`, headers);
+        const res = await fetchFromApi(`https://osu.ppy.sh/api/v2/scores/${scoreId}`);
         if (!res.ok) {
             console.warn(`⚠️ Score ${scoreId} lookup failed (${res.status})`);
+            recordScoreFailure(scoreId, { permanent: res.status === 404 });
             return null;
         }
-        return await res.json();
+        const scoreData = await res.json();
+        scoreFailures.delete(scoreId);
+        return scoreData;
     } catch (err) {
         console.error(`⚠️ Score ${scoreId} lookup errored:`, err);
+        recordScoreFailure(scoreId);
         return null;
     }
 }
@@ -156,7 +282,7 @@ async function fetchScoreById(scoreId, headers) {
  * each beatmap via /beatmaps (up to 50 ids per request). Results are cached
  * in beatmapMaxComboCache so repeat maps across scores/navigations are free.
  */
-async function fetchMissingBeatmapMaxCombos(beatmapIds, headers) {
+async function fetchMissingBeatmapMaxCombos(beatmapIds) {
     const missing = [...new Set(beatmapIds.filter(id => id && !beatmapMaxComboCache.has(id)))];
     if (missing.length === 0) return;
 
@@ -166,7 +292,7 @@ async function fetchMissingBeatmapMaxCombos(beatmapIds, headers) {
         const params = batch.map(id => `ids[]=${id}`).join('&');
 
         try {
-            const res = await fetchWithRetry(`https://osu.ppy.sh/api/v2/beatmaps?${params}`, headers);
+            const res = await fetchFromApi(`https://osu.ppy.sh/api/v2/beatmaps?${params}`);
             if (!res.ok) continue;
 
             const data = await res.json();
@@ -294,6 +420,11 @@ async function processScoreElements(elements) {
         // never leave two stacked on top of each other.
         element.querySelector('.custom-osu-stats')?.remove();
 
+        if (!canAttemptScore(scoreId)) {
+            element.dataset.injected = "failed";
+            continue;
+        }
+
         element.dataset.injected = "pending";
         element.dataset.pendingScoreId = scoreId;
         toProcess.push({ element, scoreId });
@@ -303,13 +434,16 @@ async function processScoreElements(elements) {
 
     console.log(`🔎 Fetching ${toProcess.length} newly visible score(s)...`);
 
-    let headers;
+    // Get the token up front, so that if our Worker is unreachable the whole
+    // batch fails after one request instead of one per score.
     try {
-        const token = await getToken();
-        headers = buildHeaders(token);
+        await getToken();
     } catch (err) {
         console.error("❌ Authentication failed:", err);
-        toProcess.forEach(({ element }) => { element.dataset.injected = "failed"; });
+        toProcess.forEach(({ element, scoreId }) => {
+            element.dataset.injected = "failed";
+            recordScoreFailure(scoreId);
+        });
         return;
     }
 
@@ -324,7 +458,7 @@ async function processScoreElements(elements) {
     // is rendered as soon as ITS fetch resolves, not after the whole batch.
     const SCORE_FETCH_CONCURRENCY = 5;
     await runWithConcurrency(toProcess, SCORE_FETCH_CONCURRENCY, async ({ element, scoreId }) => {
-        const scoreData = await fetchScoreById(scoreId, headers);
+        const scoreData = await fetchScoreById(scoreId);
 
         if (!scoreData) {
             element.dataset.injected = "failed";
@@ -342,6 +476,7 @@ async function processScoreElements(elements) {
         } catch (err) {
             console.error("⚠️ Failed to render stats for a score element:", err);
             element.dataset.injected = "failed";
+            recordScoreFailure(scoreId);
         }
     });
 
@@ -349,7 +484,7 @@ async function processScoreElements(elements) {
     // this happens after the fact so it doesn't hold up the initial render.
     if (pendingComboUpdates.length > 0) {
         const beatmapIds = pendingComboUpdates.map(p => p.scoreData.beatmap_id);
-        await fetchMissingBeatmapMaxCombos(beatmapIds, headers);
+        await fetchMissingBeatmapMaxCombos(beatmapIds);
         pendingComboUpdates.forEach(({ element, scoreData }) => updateComboText(element, scoreData));
     }
 }
@@ -477,6 +612,9 @@ function handlePossibleNavigation() {
 
     if (path === lastProcessedPath) return;
     lastProcessedPath = path;
+
+    // Give scores that failed earlier a fresh start on the new page.
+    scoreFailures.clear();
 
     console.log(`🎯 Navigated to user ${userId} (path: ${path})`);
     rescanCurrentElements();
