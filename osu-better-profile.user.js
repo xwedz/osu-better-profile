@@ -20,7 +20,7 @@
 // script (see manifest.json), so it must not use chrome.* or GM_* APIs. When
 // releasing, bump the version both above and in manifest.json.
 
-console.log("🟢 [osu! Better Profile] Loaded successfully.");
+console.log("[osu! Better Profile] Loaded successfully.");
 
 // Your own deployed Worker's URL — see worker/worker.js and the README for
 // deployment steps. This is a public URL, so it's fine for it to be here;
@@ -191,7 +191,7 @@ async function fetchWithRetry(url, headers, { maxRetries = 5 } = {}) {
             ? parseFloat(retryAfterHeader) * 1000
             : Math.min(500 * 2 ** attempt, 8000); // exponential backoff, capped at 8s
 
-        console.warn(`⏳ Rate limited — waiting ${Math.round(waitMs)}ms before retry ${attempt}/${maxRetries} (${url})`);
+        console.warn(`Rate limited — waiting ${Math.round(waitMs)}ms before retry ${attempt}/${maxRetries} (${url})`);
         await sleep(waitMs);
     }
 }
@@ -261,7 +261,7 @@ async function fetchScoreById(scoreId) {
     try {
         const res = await fetchFromApi(`https://osu.ppy.sh/api/v2/scores/${scoreId}`);
         if (!res.ok) {
-            console.warn(`⚠️ Score ${scoreId} lookup failed (${res.status})`);
+            console.warn(`Score ${scoreId} lookup failed (${res.status})`);
             recordScoreFailure(scoreId, { permanent: res.status === 404 });
             return null;
         }
@@ -269,7 +269,7 @@ async function fetchScoreById(scoreId) {
         scoreFailures.delete(scoreId);
         return scoreData;
     } catch (err) {
-        console.error(`⚠️ Score ${scoreId} lookup errored:`, err);
+        console.error(`Score ${scoreId} lookup errored:`, err);
         recordScoreFailure(scoreId);
         return null;
     }
@@ -298,7 +298,7 @@ async function fetchMissingBeatmapMaxCombos(beatmapIds) {
             const data = await res.json();
             (data.beatmaps || []).forEach(bm => beatmapMaxComboCache.set(bm.id, bm.max_combo ?? null));
         } catch (err) {
-            console.error('⚠️ Failed to fetch a batch of beatmap max combos:', err);
+            console.error('Failed to fetch a batch of beatmap max combos:', err);
         }
     }
 }
@@ -432,14 +432,14 @@ async function processScoreElements(elements) {
 
     if (toProcess.length === 0) return;
 
-    console.log(`🔎 Fetching ${toProcess.length} newly visible score(s)...`);
+    console.log(`Fetching ${toProcess.length} newly visible score(s)...`);
 
     // Get the token up front, so that if our Worker is unreachable the whole
     // batch fails after one request instead of one per score.
     try {
         await getToken();
     } catch (err) {
-        console.error("❌ Authentication failed:", err);
+        console.error("Authentication failed:", err);
         toProcess.forEach(({ element, scoreId }) => {
             element.dataset.injected = "failed";
             recordScoreFailure(scoreId);
@@ -474,7 +474,7 @@ async function processScoreElements(elements) {
                 pendingComboUpdates.push({ element, scoreData });
             }
         } catch (err) {
-            console.error("⚠️ Failed to render stats for a score element:", err);
+            console.error("Failed to render stats for a score element:", err);
             element.dataset.injected = "failed";
             recordScoreFailure(scoreId);
         }
@@ -548,7 +548,7 @@ function setupScoreObserver() {
 
 function processNewNodes(nodeList) {
     processScoreElements(Array.from(nodeList)).catch(err => {
-        console.error("⚠️ Unexpected error processing score elements:", err);
+        console.error("Unexpected error processing score elements:", err);
     });
 }
 
@@ -616,7 +616,7 @@ function handlePossibleNavigation() {
     // Give scores that failed earlier a fresh start on the new page.
     scoreFailures.clear();
 
-    console.log(`🎯 Navigated to user ${userId} (path: ${path})`);
+    console.log(`Navigated to user ${userId} (path: ${path})`);
     rescanCurrentElements();
 }
 
